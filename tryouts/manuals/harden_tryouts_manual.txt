@@ -1,0 +1,258 @@
+===============================================================================
+NCAE TRYOUTS TOOLKIT - SAFE HARDENING MANUAL
+===============================================================================
+For when scripts aren't allowed or you need precise control.
+Execute step-by-step. All commands are designed to be SAFE for tryouts.
+
+CRITICAL RULES FOR TRYOUTS:
+- NEVER disable services without checking if they're scored
+- NEVER disable password authentication until SSH keys are confirmed
+- ALWAYS check service status BEFORE and AFTER changes
+- ALWAYS backup before modifying any file
+- NEVER reboot the machine
+
+===============================================================================
+VARIABLES - SET THESE FIRST
+===============================================================================
+
+# Set your team number
+TEAM_NUMBER=6
+
+# Set backup timestamp
+BACKUP_TIME=$(date +%Y%m%d_%H%M%S)
+
+# Competition jumphost (NEVER BLOCK THIS!)
+COMP_JUMPHOST=172.18.12.15
+
+===============================================================================
+STEP 1: CREATE BACKUP DIRECTORY
+===============================================================================
+
+mkdir -p /root/ncae_backups/hardening_${BACKUP_TIME}
+cd /root/ncae_backups/hardening_${BACKUP_TIME}
+
+===============================================================================
+STEP 2: BACKUP CRITICAL FILES (DO THIS FIRST!)
+===============================================================================
+
+# User files
+cp -p /etc/passwd .
+cp -p /etc/shadow .
+cp -p /etc/group .
+cp -p /etc/sudoers .
+cp -rp /etc/sudoers.d . 2>/dev/null
+
+# SSH configuration
+cp -p /etc/ssh/sshd_config .
+cp -rp /etc/ssh/sshd_config.d . 2>/dev/null
+
+# Cron
+cp -p /etc/crontab .
+cp -rp /etc/cron.d . 2>/dev/null
+
+# Firewall
+iptables-save > iptables.rules 2>/dev/null
+
+echo "Backups saved to: /root/ncae_backups/hardening_${BACKUP_TIME}"
+
+===============================================================================
+STEP 3: QUICK SERVICE CHECK (What's running?)
+===============================================================================
+
+# What services are listening?
+ss -tulnp | grep LISTEN
+
+# Key services status
+for svc in sshd ssh named bind9 httpd apache2 nginx postgresql; do
+    systemctl is-active $svc 2>/dev/null && echo "$svc is RUNNING"
+done
+
+# Who's logged in?
+who -a
+
+===============================================================================
+STEP 4: PASSWORD AUDIT (CRITICAL!)
+===============================================================================
+
+echo "=== USERS WITH EMPTY PASSWORDS (FIX IMMEDIATELY!) ==="
+awk -F: '($2=="") {print "DANGER: " $1 " has NO PASSWORD!"}' /etc/shadow
+
+echo ""
+echo "=== USERS WITH PASSWORDS SET ==="
+awk -F: '($2!="!" && $2!="*" && $2!="!!" && $2!="") {print $1}' /etc/shadow
+
+echo ""
+echo "=== USERS WITH LOGIN SHELLS ==="
+awk -F: '$NF ~ /sh$/ {print $1 " -> " $NF}' /etc/passwd
+
+echo ""
+echo "=== USERS WITH UID 0 (SHOULD ONLY BE ROOT!) ==="
+awk -F: '$3==0 {print $1}' /etc/passwd
+
+echo ""
+echo "=== SUDO/WHEEL GROUP MEMBERS ==="
+getent group sudo 2>/dev/null
+getent group wheel 2>/dev/null
+
+===============================================================================
+STEP 5: CHECK FOR OBVIOUS BACKDOORS
+===============================================================================
+
+echo "=== Checking /etc/profile.d/ for backdoors ==="
+for f in /etc/profile.d/*.sh; do
+    [ -f "$f" ] || continue
+    grep -l "curl\|wget\|nc \|ncat\|netcat\|bash -i\|/dev/tcp\|mkfifo" "$f" && echo "SUSPICIOUS: $f"
+done
+
+echo ""
+echo "=== Checking cron for backdoors ==="
+grep -rE "curl|wget|nc |bash -i|/dev/tcp" /etc/crontab /etc/cron.d/ 2>/dev/null && echo "SUSPICIOUS CRON FOUND!"
+
+echo ""
+echo "=== Checking for executables in /tmp ==="
+find /tmp /var/tmp /dev/shm -type f -executable 2>/dev/null | head -10
+
+echo ""
+echo "=== Checking /usr/local/bin and /usr/local/sbin ==="
+ls -la /usr/local/bin/ /usr/local/sbin/ 2>/dev/null | grep -v "^total" | grep -v "^d"
+
+===============================================================================
+STEP 6: CHECK SSH AUTHORIZED KEYS
+===============================================================================
+
+echo "=== SSH Authorized Keys Files ==="
+find /home /root -name "authorized_keys" -type f 2>/dev/null
+
+echo ""
+echo "=== Contents of each file ==="
+for f in $(find /home /root -name "authorized_keys" -type f 2>/dev/null); do
+    echo "--- $f ---"
+    cat "$f" 2>/dev/null
+    echo ""
+done
+
+===============================================================================
+STEP 7: SAFE SSH HARDENING (Won't lock you out!)
+===============================================================================
+
+# Create hardening file (WITHOUT disabling password auth!)
+mkdir -p /etc/ssh/sshd_config.d
+
+cat > /etc/ssh/sshd_config.d/99-ncae-tryouts.conf << 'EOF'
+# NCAE Tryouts SSH Hardening
+# Safe defaults that won't lock you out
+
+PermitRootLogin no
+PermitEmptyPasswords no
+X11Forwarding no
+MaxAuthTries 5
+
+# NOTE: PasswordAuthentication is NOT disabled for tryouts safety
+# Only add the line below AFTER confirming SSH keys work:
+# PasswordAuthentication no
+EOF
+
+chmod 600 /etc/ssh/sshd_config.d/99-ncae-tryouts.conf
+
+# Test configuration BEFORE reloading!
+sshd -t
+echo "If no errors above, SSH config is valid"
+
+# Reload SSH (NOT restart, to preserve connections)
+systemctl reload sshd || systemctl reload ssh
+
+# Verify SSH is still running
+systemctl is-active sshd || systemctl is-active ssh && echo "SSH is still running!"
+
+===============================================================================
+STEP 8: SYSCTL HARDENING (Network security)
+===============================================================================
+
+cat > /etc/sysctl.d/99-ncae-tryouts.conf << 'EOF'
+# NCAE Tryouts Sysctl Hardening
+
+net.ipv4.conf.all.accept_redirects = 0
+net.ipv4.conf.default.accept_redirects = 0
+net.ipv4.conf.all.accept_source_route = 0
+net.ipv4.conf.default.accept_source_route = 0
+net.ipv4.tcp_syncookies = 1
+net.ipv4.conf.all.send_redirects = 0
+net.ipv4.conf.default.send_redirects = 0
+net.ipv4.conf.all.rp_filter = 1
+net.ipv4.conf.default.rp_filter = 1
+EOF
+
+# Apply
+sysctl --system
+
+===============================================================================
+STEP 9: FILE PERMISSIONS (Quick fix)
+===============================================================================
+
+# Check and fix critical file permissions
+chmod 644 /etc/passwd
+chmod 640 /etc/shadow
+chmod 644 /etc/group
+chmod 440 /etc/sudoers
+
+# Verify
+stat -c "%a %U:%G %n" /etc/passwd /etc/shadow /etc/group /etc/sudoers
+
+===============================================================================
+STEP 10: VERIFY SERVICES ARE STILL RUNNING!
+===============================================================================
+
+echo "=== SERVICE STATUS CHECK ==="
+for svc in sshd ssh named bind9 httpd apache2 nginx postgresql; do
+    if systemctl is-enabled $svc 2>/dev/null >/dev/null; then
+        if systemctl is-active $svc 2>/dev/null >/dev/null; then
+            echo "[OK] $svc is running"
+        else
+            echo "[FAIL] $svc is NOT running!"
+        fi
+    fi
+done
+
+echo ""
+echo "CHECK THE SCOREBOARD NOW!"
+
+===============================================================================
+QUICK INCIDENT RESPONSE (If you find something bad)
+===============================================================================
+
+# Kill a suspicious process
+ps aux | grep <name>
+kill -9 <PID>
+
+# Quarantine a suspicious binary
+mkdir -p /usr/quarantine
+mv /path/to/suspicious /usr/quarantine/
+
+# Kick out an attacker
+who -a
+pkill -9 -u <username>
+passwd -l <username>
+
+# Disable a bad cron job (comment it out, don't delete)
+# vi /etc/cron.d/<file>   # Add # at the start of the line
+
+# Remove a bad authorized_keys entry
+# vi /home/<user>/.ssh/authorized_keys  # Delete the line
+
+===============================================================================
+RESTORE FROM BACKUP (If something breaks)
+===============================================================================
+
+# Find your backup
+ls -lt /root/ncae_backups/
+
+# Restore SSH config
+cp /root/ncae_backups/hardening_${BACKUP_TIME}/sshd_config /etc/ssh/sshd_config
+systemctl reload sshd
+
+# Restore iptables
+iptables-restore < /root/ncae_backups/hardening_${BACKUP_TIME}/iptables.rules
+
+===============================================================================
+END OF TRYOUTS HARDENING MANUAL
+===============================================================================
