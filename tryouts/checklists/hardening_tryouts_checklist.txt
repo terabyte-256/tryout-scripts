@@ -1,0 +1,242 @@
+===============================================================================
+NCAE TRYOUTS - HARDENING CHECKLIST
+===============================================================================
+Use this checklist for rapid assessment during tryouts.
+Mark items as you complete them. Prioritize by section order.
+
+TEAM NUMBER: ____
+
+===============================================================================
+PHASE 1: IMMEDIATE ACTIONS (First 5 minutes)
+===============================================================================
+
+[ ] Accessed all machines via Proxmox
+[ ] Noted all provided credentials
+[ ] Set TEAM_NUMBER environment variable on each machine
+
+Machine inventory:
+[ ] Router     - IP: ________________ 
+[ ] Web Server - IP: ________________
+[ ] DNS Server - IP: ________________
+[ ] DB Server  - IP: ________________
+[ ] Shell/FTP  - IP: ________________
+[ ] Backup     - IP: ________________
+
+===============================================================================
+PHASE 2: SERVICE VERIFICATION (Do before any changes!)
+===============================================================================
+
+Run on each machine: ss -tulnp | grep LISTEN
+
+Router:
+[ ] Can ping from external        (scoring check)
+[ ] NAT/forwarding working        (internal can reach external)
+[ ] SSH accessible                (from jump host)
+
+Web Server:
+[ ] HTTP (80) responding          [ ] Check: curl -I http://localhost
+[ ] HTTPS (443) responding        [ ] Check: curl -Ik https://localhost
+[ ] SSH accessible
+
+DNS Server:
+[ ] DNS (53) responding           [ ] Check: nslookup localhost 127.0.0.1
+[ ] Forward lookups working
+[ ] Reverse lookups working
+[ ] SSH accessible
+
+Database Server:
+[ ] PostgreSQL (5432) responding  [ ] Check: psql -h localhost -U <user>
+[ ] SSH accessible
+
+Shell/FTP Server:
+[ ] SSH (22) responding
+[ ] FTP (21) responding if applicable
+[ ] SSH accessible
+
+===============================================================================
+PHASE 3: PASSWORD AUDIT (Critical!)
+===============================================================================
+
+Check on EACH machine:
+
+[ ] No users with empty passwords
+    Command: awk -F: '($2=="") {print $1}' /etc/shadow
+
+[ ] Noted all users with login shells
+    Command: awk -F: '$NF ~ /sh$/ {print $1}' /etc/passwd
+
+[ ] No unexpected users with UID 0
+    Command: awk -F: '$3==0 {print $1}' /etc/passwd
+
+[ ] Reviewed sudo/wheel group membership
+    Command: getent group sudo wheel
+
+[ ] Changed root password               New: ______________
+[ ] Changed admin user password         New: ______________
+[ ] Changed service account passwords if applicable
+
+===============================================================================
+PHASE 4: BACKDOOR CHECK (Critical!)
+===============================================================================
+
+Check on EACH machine:
+
+[ ] /etc/profile.d/ - No suspicious scripts
+    Command: grep -r "curl\|wget\|nc \|bash -i\|/dev/tcp" /etc/profile.d/
+
+[ ] /etc/crontab - No suspicious entries
+    Command: grep -E "curl|wget|nc |bash" /etc/crontab
+
+[ ] /etc/cron.d/ - No suspicious files
+    Command: grep -rE "curl|wget|nc |bash" /etc/cron.d/
+
+[ ] No executables in /tmp, /var/tmp, /dev/shm
+    Command: find /tmp /var/tmp /dev/shm -type f -executable 2>/dev/null
+
+[ ] /usr/local/bin/ and /usr/local/sbin/ look normal
+    Command: ls -la /usr/local/bin /usr/local/sbin
+
+[ ] SSH authorized_keys reviewed
+    Command: find /home /root -name "authorized_keys" -exec cat {} \;
+
+===============================================================================
+PHASE 5: QUICK HARDENING
+===============================================================================
+
+[ ] Created backup directory on each machine
+    Command: mkdir -p /root/ncae_backups/tryouts_$(date +%Y%m%d_%H%M%S)
+
+[ ] Backed up critical files
+    - /etc/passwd, /etc/shadow, /etc/sudoers
+    - /etc/ssh/sshd_config
+    - /etc/crontab
+    - iptables-save output
+
+[ ] Applied SSH hardening (safe mode - no password disable)
+    File: /etc/ssh/sshd_config.d/99-tryouts.conf
+
+[ ] Applied sysctl hardening
+    File: /etc/sysctl.d/99-tryouts.conf
+
+[ ] Fixed file permissions if needed
+    - /etc/passwd: 644
+    - /etc/shadow: 640
+    - /etc/sudoers: 440
+
+===============================================================================
+PHASE 6: ROUTER SPECIFIC
+===============================================================================
+
+[ ] IP forwarding enabled
+    Command: cat /proc/sys/net/ipv4/ip_forward (should be 1)
+
+[ ] Masquerading/NAT configured
+    Command: iptables -t nat -L POSTROUTING -n
+
+[ ] Port forwards configured:
+    [ ] HTTP (80) -> Web server
+    [ ] HTTPS (443) -> Web server
+    [ ] DNS (53 TCP/UDP) -> DNS server
+    [ ] PostgreSQL (5432) -> DB server
+    [ ] Other: ________________
+
+[ ] Jump host (172.18.12.15) allowed for SSH
+
+[ ] ICMP allowed (for scoring!)
+
+===============================================================================
+PHASE 7: DNS SERVER SPECIFIC
+===============================================================================
+
+NOTE: Replace X with your team number in all commands below.
+
+[ ] BIND/named is running
+    Command: systemctl status named
+
+[ ] Zone files exist and are valid
+    Command: named-checkconf && named-checkzone team<X>.net /path/to/zone
+
+[ ] Forward lookups working
+    Command: nslookup www.team<X>.net 127.0.0.1
+
+[ ] Reverse lookups working
+    Command: nslookup 192.168.<X>.5 127.0.0.1
+
+[ ] External zone configured (team<X>.ncaecybergames.org)
+
+[ ] Recursion limited to trusted networks
+
+===============================================================================
+PHASE 8: WEB SERVER SPECIFIC
+===============================================================================
+
+[ ] Web service running (Apache/Nginx)
+    Command: systemctl status httpd apache2 nginx
+
+[ ] Document root reviewed for webshells
+    Command: grep -rE "eval|base64_decode|exec|system" /var/www/
+
+[ ] HTTP responding correctly
+    Command: curl -I http://localhost
+
+[ ] HTTPS responding correctly (if applicable)
+    Command: curl -Ik https://localhost
+
+[ ] No directory listing enabled
+
+===============================================================================
+PHASE 9: DATABASE SERVER SPECIFIC
+===============================================================================
+
+[ ] PostgreSQL running
+    Command: systemctl status postgresql
+
+[ ] Can connect locally
+    Command: psql -h localhost -U postgres -c "SELECT 1;"
+
+[ ] Reviewed pg_hba.conf for unauthorized access
+
+[ ] Checked for unauthorized database users
+    Command: \du in psql
+
+[ ] Changed default passwords if applicable
+
+===============================================================================
+PHASE 10: FINAL VERIFICATION
+===============================================================================
+
+[ ] All services still running after changes
+[ ] Scoreboard checked - no drop in points
+[ ] All backups created successfully
+[ ] Team password document updated
+
+===============================================================================
+NOTES / ISSUES FOUND
+===============================================================================
+
+Machine: ______________
+Issue: 
+________________________________________________________________________
+________________________________________________________________________
+
+Machine: ______________
+Issue:
+________________________________________________________________________
+________________________________________________________________________
+
+Machine: ______________
+Issue:
+________________________________________________________________________
+________________________________________________________________________
+
+===============================================================================
+COMPETITION CONTACTS
+===============================================================================
+
+Competition Staff: ______________
+Team Lead: ______________
+Team Members: ______________
+
+===============================================================================
+END OF CHECKLIST
+===============================================================================
